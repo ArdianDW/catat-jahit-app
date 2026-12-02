@@ -1,5 +1,7 @@
 import webpush from "web-push";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
+import { getWibNowParts, addDaysToDateStr } from "@/lib/utils/wib";
 
 const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY;
@@ -18,8 +20,14 @@ export interface ReminderResult {
   failedCount: number;
 }
 
+export interface ReminderOptions {
+  supabase?: SupabaseClient;
+  deadlineDays?: number;
+}
+
 export async function sendDeadlineReminderPush(
-  isTest: boolean = false
+  isTest: boolean = false,
+  options?: ReminderOptions
 ): Promise<ReminderResult> {
   if (!vapidPublicKey || !vapidPrivateKey) {
     return {
@@ -32,7 +40,7 @@ export async function sendDeadlineReminderPush(
     };
   }
 
-  const supabase = await createClient();
+  const supabase = options?.supabase ?? (await createClient());
 
   const { data: subscriptions, error: subError } = await supabase
     .from("push_subscriptions")
@@ -64,26 +72,25 @@ export async function sendDeadlineReminderPush(
     };
   }
 
-  const todayStr = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Jakarta",
-  }).format(new Date());
+  const { dateStr: todayStr } = getWibNowParts();
 
   let deadlineDays = 3;
-  const { data: settingData } = await supabase
-    .from("notification_settings")
-    .select("deadline_days")
-    .limit(1)
-    .maybeSingle();
+  if (typeof options?.deadlineDays === "number") {
+    deadlineDays = options.deadlineDays;
+  } else {
+    const { data: settingData } = await supabase
+      .from("notification_settings")
+      .select("deadline_days")
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-  if (settingData?.deadline_days && typeof settingData.deadline_days === "number") {
-    deadlineDays = settingData.deadline_days;
+    if (settingData?.deadline_days && typeof settingData.deadline_days === "number") {
+      deadlineDays = settingData.deadline_days;
+    }
   }
 
-  const limitDate = new Date();
-  limitDate.setDate(limitDate.getDate() + deadlineDays);
-  const limitStr = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Jakarta",
-  }).format(limitDate);
+  const limitStr = addDaysToDateStr(todayStr, deadlineDays);
 
   const { data: orders, error: orderError } = await supabase
     .from("orders")
@@ -125,7 +132,7 @@ export async function sendDeadlineReminderPush(
   if (urgentOrders.length === 0 && !isTest) {
     return {
       success: true,
-      message: "Tidak ada pesanan yang mendekati deadline (H-3 s.d lewat deadline). Notifikasi tidak dikirim.",
+      message: `Tidak ada pesanan yang mendekati deadline (H-${deadlineDays} s.d lewat deadline). Notifikasi tidak dikirim.`,
       totalOrders: 0,
       totalSubscribers: activeSubs.length,
       sentCount: 0,
@@ -248,7 +255,7 @@ export async function sendWelcomePush(sub: {
   try {
     const payload = JSON.stringify({
       title: "CatatJahit - Notifikasi Aktif! 🔔",
-      body: "Pengingat deadline otomatis telah aktif dan akan dikirim setiap jam 08:00 WIB.",
+      body: "Pengingat deadline otomatis telah aktif sesuai jadwal di menu Pengaturan.",
       icon: "/icon-192.png",
       badge: "/icon-192.png",
       url: "/beranda",

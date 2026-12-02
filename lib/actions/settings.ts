@@ -6,6 +6,7 @@ import {
   notificationSettingsSchema,
   type NotificationSettingsInput,
 } from "@/lib/validations/settings";
+import { getWibNowParts, parseTimeToMinutes } from "@/lib/utils/wib";
 
 export interface SettingsResponse<T = NotificationSettingsInput> {
   success: boolean;
@@ -70,19 +71,35 @@ export async function saveNotificationSettings(
     }
 
     const { deadline_days, notif_time, is_active } = parsed.data;
+    const wibNow = getWibNowParts();
+    const targetMinutes = parseTimeToMinutes(notif_time);
+    const nextLastSentDate =
+      targetMinutes >= wibNow.totalMinutes ? null : wibNow.dateStr;
 
-    const { error } = await auth.supabase
+    const basePayload = {
+      user_id: auth.user.id,
+      deadline_days,
+      notif_time,
+      is_active,
+      updated_at: new Date().toISOString(),
+    };
+
+    let { error } = await auth.supabase
       .from("notification_settings")
       .upsert(
         {
-          user_id: auth.user.id,
-          deadline_days,
-          notif_time,
-          is_active,
-          updated_at: new Date().toISOString(),
+          ...basePayload,
+          last_sent_date: nextLastSentDate,
         },
         { onConflict: "user_id" }
       );
+
+    if (error && /last_sent_date/i.test(error.message)) {
+      const retry = await auth.supabase
+        .from("notification_settings")
+        .upsert(basePayload, { onConflict: "user_id" });
+      error = retry.error;
+    }
 
     if (error) {
       return { success: false, error: error.message };
